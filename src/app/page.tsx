@@ -1,65 +1,187 @@
-import Image from "next/image";
+"use client";
+
+import { useMemo, useState } from "react";
+import type { Lead, LeadStatus, SearchResponse } from "@/lib/types";
+
+const STATUS_STYLES: Record<LeadStatus, string> = {
+  new: "bg-slate-100 text-slate-700",
+  contacted: "bg-blue-100 text-blue-700",
+  qualified: "bg-amber-100 text-amber-700",
+  won: "bg-green-100 text-green-700",
+  lost: "bg-red-100 text-red-700",
+};
+
+function scoreColor(score: number): string {
+  if (score >= 80) return "text-green-600";
+  if (score >= 60) return "text-amber-600";
+  return "text-slate-500";
+}
+
+function toCsv(leads: Lead[]): string {
+  const headers = ["Company", "Domain", "Contact", "Title", "Email", "Phone", "Industry", "Location", "Employees", "Score", "Status"];
+  const rows = leads.map((l) =>
+    [l.company, l.domain, l.contactName, l.title, l.email, l.phone, l.industry, l.location, l.employees, l.score, l.status]
+      .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+      .join(",")
+  );
+  return [headers.join(","), ...rows].join("\n");
+}
 
 export default function Home() {
+  const [query, setQuery] = useState("");
+  const [location, setLocation] = useState("");
+  const [industry, setIndustry] = useState("");
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [meta, setMeta] = useState<{ provider: string; tookMs: number } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const avgScore = useMemo(
+    () => (leads.length ? Math.round(leads.reduce((s, l) => s + l.score, 0) / leads.length) : 0),
+    [leads]
+  );
+
+  async function runSearch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!query.trim()) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, location, industry, limit: 25 }),
+      });
+      const data = (await res.json()) as SearchResponse & { error?: string };
+      if (!res.ok) throw new Error(data.error || "Search failed");
+      setLeads(data.leads);
+      setMeta({ provider: data.provider, tookMs: data.tookMs });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong");
+      setLeads([]);
+      setMeta(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function exportCsv() {
+    if (!leads.length) return;
+    const blob = new Blob([toCsv(leads)], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `leadfounder-${query.trim().replace(/\s+/g, "-").toLowerCase() || "leads"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="mx-auto w-full max-w-6xl px-6 py-12">
+      <header className="mb-10">
+        <div className="flex items-center gap-2">
+          <span className="text-2xl">🎯</span>
+          <h1 className="text-2xl font-bold tracking-tight">LeadFounder</h1>
+        </div>
+        <p className="mt-2 text-slate-600">
+          Describe your ideal customer and pull a list of enriched, fit-scored leads. Export to CSV when you&apos;re ready.
+        </p>
+      </header>
+
+      <form onSubmit={runSearch} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-[2fr_1fr_1fr_auto]">
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Niche or keyword — e.g. 'dental clinics'"
+          className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-900"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+        <input
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          placeholder="Location (optional)"
+          className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-900"
+        />
+        <input
+          value={industry}
+          onChange={(e) => setIndustry(e.target.value)}
+          placeholder="Industry (optional)"
+          className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-900"
+        />
+        <button
+          type="submit"
+          disabled={loading || !query.trim()}
+          className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-40"
+        >
+          {loading ? "Searching…" : "Find leads"}
+        </button>
+      </form>
+
+      {error && (
+        <p className="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p>
+      )}
+
+      {leads.length > 0 && (
+        <>
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex gap-6 text-sm text-slate-600">
+              <span><strong className="text-slate-900">{leads.length}</strong> leads</span>
+              <span>Avg. fit <strong className="text-slate-900">{avgScore}</strong></span>
+              {meta && <span className="text-slate-400">{meta.provider} · {meta.tookMs}ms</span>}
+            </div>
+            <button
+              onClick={exportCsv}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+              Export CSV
+            </button>
+          </div>
+
+          <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Company</th>
+                  <th className="px-4 py-3 font-medium">Contact</th>
+                  <th className="px-4 py-3 font-medium">Email</th>
+                  <th className="px-4 py-3 font-medium">Location</th>
+                  <th className="px-4 py-3 font-medium">Size</th>
+                  <th className="px-4 py-3 font-medium">Fit</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {leads.map((l) => (
+                  <tr key={l.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900">{l.company}</div>
+                      <div className="text-xs text-slate-400">{l.domain}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="text-slate-900">{l.contactName}</div>
+                      <div className="text-xs text-slate-400">{l.title}</div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">{l.email}</td>
+                    <td className="px-4 py-3 text-slate-600">{l.location}</td>
+                    <td className="px-4 py-3 text-slate-600">{l.employees}</td>
+                    <td className={`px-4 py-3 font-semibold ${scoreColor(l.score)}`}>{l.score}</td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${STATUS_STYLES[l.status]}`}>
+                        {l.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {!leads.length && !loading && (
+        <div className="mt-16 text-center text-slate-400">
+          <p className="text-sm">Run a search to see leads here.</p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      )}
+    </main>
   );
 }
